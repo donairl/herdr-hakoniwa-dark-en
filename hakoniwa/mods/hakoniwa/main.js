@@ -414,7 +414,7 @@ class AgentHud extends View {
       .child(div().w_full().h(8).rounded(4).bg(paint("#e9e5da"))
         .child(div().h_full().w(Math.max(0, Math.min(100, pct ?? 0)) * (tight ? 1.3 : 2.1)).rounded(4).bg(color)))
       .child(div().truncate().text_size(UI.text.small - 1).text_color(err ? paint("#D64545") : paint("#5b6472")) // #4: the reset time was 10 px light grey
-        .child(err ? String(err) : (age ? `Value from ${age} (stale)` : u?.session?.resets_at && !stale(u.session) ? `Resets ${clock(u.session.resets_at)}` : "")));
+        .child(err ? String(err) : (age ? `Value from ${age} (stale)` : u?.session?.resets_at && !stale(u.session) ? `Resets ${clock(u.session.resets_at)}` : u?.session?.resets_at ? "Reset passed (waiting for Claude)" : "")));
   }
 
   // ★105 footer (one line, 40px): left = people / spaces / last refresh, right = the legend (the four states; moved here from the left list's bottom box).
@@ -502,6 +502,12 @@ class AgentHud extends View {
       div().text_size(UI.text.small).text_color(t.foreground).child(`Last 24 hours: ${fmtTokens(oc.h24.tokens)} tokens · ${oc.h24.answers} replies`),
       div().text_size(UI.text.small).text_color(t.muted).child("Limit not available (OpenCode has no quota values; cache is not counted)")])
       : none("OpenCode", "opencode", p.demo ? "demo" : "cannot read the record"));
+    const agy = p.agy;
+    groups.push(agy ? group("Antigravity", "antigravity", [
+      div().text_size(UI.text.small).text_color(t.foreground).child(`Last 5 hours: ${fmtTokens(agy.h5.tokens)} tokens · ${agy.h5.answers} replies`),
+      div().text_size(UI.text.small).text_color(t.foreground).child(`Last 24 hours: ${fmtTokens(agy.h24.tokens)} tokens · ${agy.h24.answers} replies`),
+      div().text_size(UI.text.small).text_color(t.muted).child("Limit not available (Antigravity has no quota values; cache is not counted)")])
+      : none("Antigravity", "antigravity", p.demo ? "demo" : "cannot read the record"));
     return v_flex().size_full().p(14).gap(14).bg(t.chrome).text_color(t.foreground)
       .children(groups)
       .when(!!p.demo, (el) => el.child(div().text_size(UI.text.small).font_weight(700).text_color(STATE.blocked.color).child("Demo values (not real)")));

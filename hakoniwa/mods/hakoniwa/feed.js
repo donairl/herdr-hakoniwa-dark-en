@@ -183,9 +183,10 @@ export class FeedPart {
     const at = px != null ? { x: clampX(Math.min(px, (bw || px + USAGE_W) - USAGE_W - 8)), y: Math.round(this.ub.y) }
       : bw > USAGE_W + 16 ? { x: clampX(bw - USAGE_W - 12), y: 60 } : undefined;
     this.popupDiag?.("usage", at, USAGE_W);
-    const open = (opencode) => this.popOpen("usage", "usage", { mod: "hakoniwa", kind: "popup", width: USAGE_W, height: 460, ...(at ? { at } : {}), props: { role: "usage", claude, codex, opencode, demo } });
-    const py = this.feed?.config?.python, script = `${appHome()}/mods/hakoniwa/opencode-usage.py`;
-    if (!py || demo) return open(null);
-    exec(py, ["-I", script]).then((r) => open(r.code ? null : parseOpenCode(r.stdout)), () => open(null));
+    const open = (opencode, agy) => this.popOpen("usage", "usage", { mod: "hakoniwa", kind: "popup", width: USAGE_W, height: 550, ...(at ? { at } : {}), props: { role: "usage", claude, codex, opencode, agy, demo } });
+    const py = this.feed?.config?.python, ocScript = `${appHome()}/mods/hakoniwa/opencode-usage.py`, agyScript = `${appHome()}/mods/hakoniwa/agy-usage.py`;
+    if (!py || demo) return open(null, null);
+    const readOne = (script) => exec(py, ["-I", script]).then((r) => (r.code ? null : parseOpenCode(r.stdout)), () => null);
+    Promise.all([readOne(ocScript), readOne(agyScript)]).then(([oc, agy]) => open(oc, agy));
   }
 }
