@@ -3,10 +3,10 @@
 // "立てる" calls the App's commands through launchAgent (actions.js): tab.new, or space.new for a new space. Nothing is started before that button.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { appHome, closeOverlay, exec, hc, openOverlay, pickFolder, props, readTextFile, run, setShared, shared, spaces, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, hc, machines, openOverlay, pickFolder, props, readTextFile, run, setShared, shared, spaces, writeTextFile } from "herdr";
 import { P } from "./common.js";
 import { icon } from "./icons.js";
-import { AGENT_KINDS, FREE_NAME, FREE_SPACE, NEW_SPACE, cleanChoice, cleanDefaults, defaultSpace, effortsFor, launchAgent, normFolder, normalizeOptions } from "./actions.js";
+import { AGENT_KINDS, FREE_NAME, FREE_SPACE, NEW_SPACE, cleanChoice, cleanDefaults, defaultSpace, effortsFor, hasRemoteMachines, launchAgent, machineOf, normFolder, normalizeOptions, selectableMachines } from "./actions.js";
 import { paint } from "./palette.js"; // light -> dark UI colours (follows the appearance)
 import { saveText } from "./save-text.js";
 import { cleanPresets, presetName, addPreset, removePreset, presetsText } from "./preset-rules.js";
@@ -28,6 +28,7 @@ const FIXED_H = 159;
 export function launchHeight(o) {
   const items = [];
   items.push(o.child ? 14 : 58 + (o.free ? 23 : 0) + (o.newSpace && !o.term ? 23 : 0)); // 部屋 (label + dropdown, and its note)
+  if (o.machine && !o.child) items.push(56); // Machine selector (label 19 + 5 + chip row 32)
   if (!o.term) items.push(54); // Presets: label 19 + 5 + one row of chips 30 (more rows than one: the middle scrolls)
   if (!o.term) items.push(140); // プロバイダ: label + two rows of tiles
   if (o.models) items.push(61); // モデル (label row has the 一覧を更新 chip)
@@ -46,14 +47,20 @@ export class LaunchPart {
   // `spaceId` (a room's "＋" on its plate): that space is chosen when the dialog opens.
   // `mode` "terminal" (★68-2 "＋ ターミナル"): a shell only, no kind and no first instruction.
   openLaunch(selected, spaceId = null, mode = "agent") {
-    let list = [], shown = null; try { const sl = spaces(); list = sl.map((s) => ({ id: s.id, name: s.name })); shown = sl.find((s) => s.active)?.id ?? null; } catch {}
+    let list = [], shown = null, ml = [];
+    try { const sl = spaces(); list = sl.map((s) => ({ id: s.id, name: s.name, machine: s.machine ?? null, active: s.active })); shown = sl.find((s) => s.active)?.id ?? null; } catch {}
+    try { ml = machines(); } catch {}
+    const machList = selectableMachines(ml), showMachines = hasRemoteMachines(ml);
     // 19th K4: with nobody chosen and no room given, the room on show is the default (unknown -> the old first room)
-    const mineId = selected?.space ? list.find((s) => s.name === selected.space)?.id : null;
-    const space = spaceId === FREE_SPACE ? FREE_SPACE : spaceId && list.some((s) => s.id === spaceId) ? spaceId : mineId ?? (shown && list.some((s) => s.id === shown) ? shown : defaultSpace(list, selected)); // ★107 the left list's フリー heading passes FREE_SPACE
+    const mineId = selected?.space ? list.find((s) => s.name === selected.space && (machineOf(selected) ?? null) === (s.machine ?? null))?.id : null;
+    const rawSpace = spaceId === FREE_SPACE ? FREE_SPACE : spaceId && list.some((s) => s.id === spaceId) ? spaceId : mineId ?? (shown && list.some((s) => s.id === shown) ? shown : defaultSpace(list, selected)); // ★107 the left list's フリー heading passes FREE_SPACE
+    const wantM = machineOf(selected) ?? list.find((s) => s.id === rawSpace)?.machine ?? list.find((s) => s.active)?.machine ?? null;
+    const defM = machList.some((m) => m.name === wantM && m.ready) ? wantM : null;
+    const space = list.find((s) => s.id === rawSpace)?.name === FREE_NAME ? FREE_SPACE : rawSpace;
     const rows = shared("hakoniwa.launch.rows") ?? { models: true, efforts: true, last: true }; // what the last window showed (the lists load after it opens)
-    const h = launchHeight({ term: mode === "terminal", free: space === FREE_SPACE || list.some((s) => s.id === space && s.name === FREE_NAME), newSpace: space === NEW_SPACE, shell: false, ...rows, adv: false, task: false, child: false });
+    const h = launchHeight({ term: mode === "terminal", machine: showMachines, free: space === FREE_SPACE || list.some((s) => s.id === space && s.name === FREE_NAME), newSpace: space === NEW_SPACE, shell: false, ...rows, adv: false, task: false, child: false });
     openOverlay({ mod: "hakoniwa", kind: "dialog", modal: true, width: 520, height: h, // ★10th A6: sized to the folded content (the old fixed 650 left ~190 px empty when the lists were missing); the middle scrolls if it is taller
-      props: { role: "launch", mode, h, spaces: list, space, folder: selected?.cwd ?? "",
+      props: { role: "launch", mode, h, spaces: list, space, folder: selected?.cwd ?? "", machines: machList, showMachines, machine: defM,
         parents: this.items().filter((a) => a.source === "app" && a.address).map((a) => ({ address: a.address, name: a.name || a.address })), parent: selected?.source === "app" ? selected.address ?? "" : "" } }); // ★79 the candidates for a parent
   }
 
@@ -62,7 +69,9 @@ export class LaunchPart {
     const list = p.spaces ?? [], term = p.mode === "terminal", shell = f.kind === "shell", free = f.space === FREE_SPACE || list.some((s) => s.id === f.space && s.name === FREE_NAME);
     const child = !term && !shell && f.parentMode === "child", models = f.options?.kinds?.[f.kind]?.models ?? [], efforts = effortsFor(f.options, f.kind, f.model || null) ?? [];
     const mem = f.mem?.[f.kind], usedLast = !term && !shell && !!mem && (mem.model ?? "") === f.model && (mem.effort ?? "") === f.effort;
-    return { list, term, shell, free, child, models, efforts, parents: p.parents ?? [], mem, usedLast };
+    const selSpace = list.find((s) => s.id === f.space), existingSpace = !child && f.space !== NEW_SPACE && !free && !!selSpace;
+    const targetMachine = child ? machineOf(f.parent) : existingSpace ? (selSpace.machine ?? null) : (f.machine ?? null);
+    return { list, term, shell, free, child, models, efforts, parents: p.parents ?? [], mem, usedLast, existingSpace, targetMachine, showMachines: !!p.showMachines, machines: p.machines ?? [] };
   }
 
   // Remembers which rows the window showed (the next window's height is decided from it when it opens). Never opens the window again.
@@ -97,7 +106,7 @@ export class LaunchPart {
   initLaunch(cx) {
     const p = props() ?? {};
     // open: which dropdown is unfolded (project / model / effort); adv / taskOpen: the folded parts; mem: what was chosen last, per provider
-    this.form = { space: p.space ?? NEW_SPACE, kind: p.mode === "terminal" ? "shell" : "claude", error: null, busy: false, parentMode: "parent", parent: p.parent ?? "", model: "", effort: "", options: null, refreshing: false,
+    this.form = { space: p.space ?? NEW_SPACE, machine: p.machine ?? null, initMachine: p.machine ?? null, initFolder: p.folder ?? "", kind: p.mode === "terminal" ? "shell" : "claude", error: null, busy: false, parentMode: "parent", parent: p.parent ?? "", model: "", effort: "", options: null, refreshing: false,
       open: null, adv: false, taskOpen: false, mem: {}, presets: [], preset: null, note: null };
     if (p.mode !== "terminal") cx.spawn(async (cx) => { await this.loadLaunchOptions(cx); });
     this.fNew = InputState.new({ placeholder: "New space name (project name)" });
@@ -142,7 +151,7 @@ export class LaunchPart {
   launchView() {
     const p = props() ?? {}, f = this.form ?? {}, list = p.spaces ?? [];
     const label = (t) => div().text_size(12).font_weight(700).text_color(P.muted).child(t);
-    const { term, free, shell, child, models, efforts, parents, mem, usedLast } = this.launchDerived(p, f); // ★68-2 / ★95
+    const { term, free, shell, child, models, efforts, parents, mem, usedLast, existingSpace, targetMachine, showMachines, machines: machList } = this.launchDerived(p, f); // ★68-2 / ★95
     const tog = (name) => (_e, cx) => { f.open = f.open === name ? null : name; cx.notify(); };
     const pick = (k) => { f.kind = k; f.open = null; f.preset = null; const r = f.mem?.[k]; Object.assign(f, cleanChoice(f.options, k, r?.model ?? "", r?.effort ?? "")); }; // a kind change: that kind's own last choice, only what it still has
     const chip = (id, text, on, fn) => div().id(id).flex_none().px(10).py(5).rounded(8).border(1).border_color(on ? P.blue : P.line).bg(on ? paint("#e8f0fe") : P.white)
@@ -158,10 +167,10 @@ export class LaunchPart {
     const fold = (id, text, on, fn) => h_flex().id(id).flex_none().h(34).px(10).gap(8).items_center().rounded(8).border(1).border_color(P.line).bg(on ? paint("#f3efe4") : P.white).cursor_pointer().hover((s) => s.bg(paint("#f3efe4"))).on_click((_e, cx) => { fn(); cx.notify(); this.rememberRows(); })
       .child(div().flex_none().w(14).text_size(13).font_weight(700).text_color(P.ink).child(on ? "▾" : "▸")).child(div().text_size(13).font_weight(700).text_color(P.ink).child(text));
     const spaceName = child ? "Same room as the leader" : f.space === NEW_SPACE ? "New project" : free ? FREE_NAME : list.find((s) => s.id === f.space)?.name || f.space;
-    const projectItems = [...list.filter((s) => s.name !== FREE_NAME).map((s) => ({ id: `sp-${s.id}`, text: s.name || s.id, on: f.space === s.id, fn: () => { f.space = s.id; } })),
+    const projectItems = [...list.filter((s) => s.name !== FREE_NAME).map((s) => ({ id: `sp-${s.id}`, text: s.machine ? `${s.name || s.id} · ${s.machine}` : (s.name || s.id), on: f.space === s.id, fn: () => { f.space = s.id; } })),
       { id: "sp-free", text: "No space (Free)", on: free, fn: () => { f.space = FREE_SPACE; } },
       // ★107 the make-a-space window (name + folder) replaces "make one at launch": this window closes, that one opens (the folder typed here goes along)
-      { id: "sp-new", text: "+ New project…", on: false, fn: () => { const d = String(this.fFolder?.value?.() ?? "").trim(); closeOverlay(p.overlay); this.openNewRoom(d); } }];
+      { id: "sp-new", text: "+ New project…", on: false, fn: () => { const d = String(this.fFolder?.value?.() ?? "").trim(); closeOverlay(p.overlay); this.openNewRoom(d, targetMachine); } }];
     const modelItems = [{ id: "model-default", text: "Default", on: !f.model, fn: () => { Object.assign(f, cleanChoice(f.options, f.kind, "", f.effort)); } },
       ...models.map((m, i) => ({ id: `model-${i}`, text: m.label, on: f.model === m.id, fn: () => { f.model = m.id; Object.assign(f, cleanChoice(f.options, f.kind, m.id, f.effort)); } }))];
     const effortItems = [{ id: "effort-default", text: "Default", on: !f.effort, fn: () => { f.effort = ""; } }, ...efforts.map((e2) => ({ id: `effort-${e2}`, text: e2, on: f.effort === e2, fn: () => { f.effort = e2; } }))];
@@ -204,7 +213,7 @@ export class LaunchPart {
         .when(!shell, (e2) => e2.cursor_pointer().hover((s2) => s2.bg(paint("#f3efe4"))).on_click((_e, cx) => keepPreset(cx))).tooltip("Keeps the provider, model, effort, folder and first instruction shown now").child("+ Save current")));
     const submit = (_e, cx) => {
       if (f.busy) return;
-      const form = { space: f.space, newName: "", kind: f.kind, name: this.fName.value(), folder: this.fFolder.value(), task: this.fTask.value(),
+      const form = { space: free ? FREE_SPACE : f.space, machine: targetMachine, newName: "", kind: f.kind, name: this.fName.value(), folder: this.fFolder.value(), task: this.fTask.value(),
         parentMode: term || shell ? "parent" : f.parentMode, parent: f.parent, model: f.model, effort: f.effort, options: f.options, effortDir: `${appHome()}/hakoniwa-office` }; // ★79
       f.busy = true; cx.notify();
       if (f.space === NEW_SPACE && !term) setShared("hakoniwa.newroom", { before: list.map((s) => s.id), at: Date.now() }); // ★85-2: the office names this room after its first agent's title
@@ -226,6 +235,28 @@ export class LaunchPart {
         .child(child ? div().text_size(11).text_color(P.muted).child("The room is the same as the leader's") : v_flex().gap(5).child(label("Project (room)")).child(dropdown("project", spaceName, projectItems))
           .when(free, (el) => el.child(div().text_size(11).text_color(P.muted).child(term ? "Opens in a tab of the \"Free\" space" : "Starts in the \"Free\" space (created if missing) and sits at the free desk")))
           .when(f.space === NEW_SPACE && !term, (el) => el.child(div().text_size(11).text_color(P.muted).child("Starting creates a new room (named after the first agent's title)"))))
+        .when(showMachines && !child, (el) => el.child(v_flex().gap(5).child(label("Machine"))
+          .child(existingSpace
+            ? div().id("launch-mach-fixed").text_size(12).text_color(P.muted).child(`Runs on ${targetMachine || "Local"} (from the chosen project)`)
+            : h_flex().gap(6).flex_wrap().children(machList.map((m, i) => {
+                const on = (f.machine ?? null) === (m.name ?? null);
+                const txt = m.ready ? m.label : `${m.label} (${m.layout})`;
+                const cEl = div().id(`launch-m-${i}`).flex_none().px(10).py(5).rounded(8).border(1)
+                  .border_color(on ? P.blue : P.line).bg(on ? paint("#e8f0fe") : !m.ready ? paint("#f5f3ed") : P.white)
+                  .text_size(12).font_weight(on ? 700 : 400).text_color(on ? P.blue : m.ready ? P.ink : P.muted).child(txt);
+                return m.ready ? cEl.cursor_pointer().hover((s) => s.bg(paint("#f3efe4"))).on_click((_e, cx) => {
+                  const nextM = m.name ?? null;
+                  f.machine = nextM;
+                  if (f.initFolder) {
+                    try {
+                      const curF = this.fFolder?.value?.() ?? "";
+                      if (nextM !== f.initMachine && curF === f.initFolder) this.fFolder.set_value("");
+                      else if (nextM === f.initMachine && curF === "") this.fFolder.set_value(f.initFolder);
+                    } catch {}
+                  }
+                  cx.notify(); this.rememberRows();
+                }) : cEl;
+              })))))
         .when(!term, (el) => el.child(presetRow()))
         .when(!term, (el) => el.child(v_flex().gap(5).child(label("Provider"))
           .child(h_flex().gap(8).flex_wrap().children(KINDS6.map((k) => v_flex().id(`kind-${k.key}`).w(150).h(54).flex_none().gap(4).items_center().justify_center().rounded(10).border(f.kind === k.key ? 2 : 1)
@@ -243,10 +274,14 @@ export class LaunchPart {
         .when(f.adv, (el) => el.child(v_flex().id("launch-adv").gap(10).pl(14)
           .child(v_flex().gap(5).child(label("Folder")).child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).child(Input.new(this.fFolder)))
-            .child(h_flex().id("launch-browse").flex_none().h(32).px(12).gap(6).items_center().rounded(8).border(1).border_color(P.line).bg(P.white)
-              .text_size(12).font_weight(700).text_color(f.picking ? P.muted : P.ink).cursor_pointer().hover((s) => s.bg(paint("#f3efe4")))
-              .tooltip("Choose a folder").on_click((_e, cx) => browseFolder(cx))
-              .child(icon("folder", 14, f.picking ? P.muted : P.ink)).child(f.picking ? "Choosing…" : "Browse"))))
+            .child(targetMachine != null
+              ? h_flex().id("launch-browse").flex_none().h(32).px(12).gap(6).items_center().rounded(8).border(1).border_color(P.line).bg(paint("#f5f3ed"))
+                  .text_size(12).font_weight(700).text_color(P.muted).tooltip("Folder picker is only available on Local")
+                  .child(icon("folder", 14, P.muted)).child("Local only")
+              : h_flex().id("launch-browse").flex_none().h(32).px(12).gap(6).items_center().rounded(8).border(1).border_color(P.line).bg(P.white)
+                  .text_size(12).font_weight(700).text_color(f.picking ? P.muted : P.ink).cursor_pointer().hover((s) => s.bg(paint("#f3efe4")))
+                  .tooltip("Choose a folder").on_click((_e, cx) => browseFolder(cx))
+                  .child(icon("folder", 14, f.picking ? P.muted : P.ink)).child(f.picking ? "Choosing…" : "Browse"))))
           .child(v_flex().gap(5).child(label("Display name")).child(Input.new(this.fName)))
           .when(!term && !shell, (e2) => e2.child(v_flex().gap(5).child(label("Leader or worker"))
             .child(h_flex().gap(6).flex_wrap().children([chip("pm-parent", "Leader (starts on its own)", !child, () => { f.parentMode = "parent"; }),

@@ -326,7 +326,8 @@ class AgentHud extends View {
       // ★103-2-1: no "add agent / terminal" on the band (which room?): starting is the left list's per-space ＋ only.
       .when(!!props()?.switch, (el) => el.child(this.viewSwitch(t, tight)))
       .when(claude, (el) => el.child(this.usage(t, tight)))
-      .child(this.usageButton(t));
+      .child(this.usageButton(t))
+      .child(this.settingsButton());
     if (props()?.buttons && herdrWindow().buttons) root.child(this.windowButtons(t));
     return div().size_full().px(10).py(6).bg(P.paper).child(root);
   }
@@ -453,6 +454,16 @@ class AgentHud extends View {
       .on_click(() => this.openUsage()) // ★106-5 (feed.js): reads OpenCode's record, then opens
       .children([8, 14, 10].map((h) => div().w(4).h(h).rounded(1).bg(P.muted)));
     return div().flex_none().relative().child(btn); // ★84: no hover bubble (the click popup says it; the bubble used to hang outside the band)
+  }
+
+  // Gear beside the usage chart: opens Herdr's own settings window (the app command app.settings).
+  settingsButton() {
+    return h_flex().id("hud-settings").flex_none().w(UI.iconBtn).h(UI.iconBtn).items_center().justify_center().rounded(8)
+      .border(1).border_color(P.line).bg(paint("#ffffff")).cursor_pointer().hover((el) => el.bg(paint("#f0ede4")))
+      .tooltip("Herdr settings")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); try { run("app.settings"); } catch (e) { this.feed.error = `Cannot open the settings: ${e}`; cx.notify(); } })
+      .child(icon("gear", 18, P.muted));
   }
 
   // Popup body (role "usage"): numbers come in through props, taken when the icon was pressed.

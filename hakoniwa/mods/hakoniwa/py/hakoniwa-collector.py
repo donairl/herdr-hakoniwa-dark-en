@@ -532,6 +532,7 @@ def collect_core(table, sessions, transcripts, errors):
 
 def core_agent(term, info, table, sessions, transcripts):
     address = term['address']
+    machine = term.get('machine') or (address.split('/', 1)[0] if '/' in address else None)
     status = info.get('status') if isinstance(info.get('status'), dict) else {'state': term.get('status')}
     pid, session = session_for(info.get('pid'), table, sessions) if info.get('pid') else (None, None)
     model = transcripts.model(session.get('sessionId'), session.get('cwd')) if session else None
@@ -539,7 +540,7 @@ def core_agent(term, info, table, sessions, transcripts):
                                          term.get('cwd') or info.get('cwd'), status.get('app') or term.get('agent'))
     space, _, tab = (term.get('where') or '').partition(' / ')
     return {
-        'id': f'app:{address}', 'source': 'app', 'address': address,
+        'id': f'app:{address}', 'source': 'app', 'address': address, 'machine': machine,
         'name': ((info.get('labels') or {}).get('display') if isinstance(info.get('labels'), dict) else None) or info.get('name') or info.get('title') or address,   # ★96-3 labels.display first
         'title': info.get('title') or '', 'space': space, 'tab': tab, 'cwd': term.get('cwd'),
         'app': status.get('app') or term.get('agent'), 'status': status.get('state') or 'unknown',
@@ -916,16 +917,16 @@ FREE_SPACE_NAME = 'Free'                                    # ★95: the App spa
 
 def island_of(agent):
     """(key, title): the group an agent works in. App: the space (hc label `where` before " / ", else the term's own);
-    TUI: the workspace label; T3 Code: the project (else "T3 Code"). The key is "<source>:<title>"."""
+    TUI: the workspace label; T3 Code: the project (else "T3 Code"). The key is "<source>:<title>" (or "<source>:<machine>:<title>" on remote)."""
     source = agent.get('source')
     labels = agent.get('labels') or {}
+    machine = agent.get('machine') or None
     if source == 'app':
         where = (labels.get('where') if isinstance(labels, dict) else None) or ''
         title = where.split(' / ')[0].strip() or agent.get('space') or ''      # the space's name, as the App's list shows it
-        if title == FREE_SPACE_NAME:                                           # ★95: the real space "Free" (the launch dialog's "No space (Free)") is the free desk island
-            return FREE_ISLAND, FREE_TITLE
-        if not title:                                                          # ★68-2: in no space (hc run --bg --no-parent: no where, no herdr.space): the free desk
-            return FREE_ISLAND, FREE_TITLE
+        if title == FREE_SPACE_NAME or not title:                              # ★95 / ★68-2: free desk island (scoped per machine when remote)
+            return (f'free:{machine}:{FREE_TITLE}', f'{FREE_TITLE} ({machine})') if machine else (FREE_ISLAND, FREE_TITLE)
+        return (f'app:{machine}:{title}', title) if machine else (f'app:{title}', title)
     elif source == 'tui':
         title = agent.get('space') or ''
         if not title:

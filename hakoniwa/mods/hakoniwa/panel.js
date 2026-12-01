@@ -6,7 +6,7 @@ import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { saveText } from "./save-text.js";
 import { searchTokens, rowHay, hayMatches } from "./search-rules.js";
 import { appHome, closeOverlay, exec, hc, openOverlay, panes, props, readTextFile, run, shared, spaces, writeTextFile } from "herdr";
-import { normFolder, moveToFreePlan, moveByLabelPlan, isWorker, teamMembers, teamPlan, teamSpaceState, teamFixPlan, AGENT_KINDS, FREE_NAME, FREE_SPACE, SHELL_KIND } from "./actions.js";
+import { normFolder, machineOf, sameMachine, moveToFreePlan, moveByLabelPlan, isWorker, teamMembers, teamPlan, teamSpaceState, teamFixPlan, AGENT_KINDS, FREE_NAME, FREE_SPACE, SHELL_KIND } from "./actions.js";
 import { P, STATE, dot, platformIcon, answeredView } from "./common.js";
 import { iconBtn, inlineRename, renameState, splitHandle } from "./ui.js";
 import { cleanWidths, LEFT_W, ellipsize, nameEm, clipName, tidyCut, UI, PANEL_HINT } from "./ui-rules.js";
@@ -126,9 +126,9 @@ export function panelRows(spaceList = [], paneList = [], hcTerms = [], agentList
   const whereOf = (t) => String(t.where ?? "").split(" / ");
   for (const sp of spaceList) {
     const tabs = (sp.tabs ?? []).map((tb) => ({ tb, terms: [...paneList.filter((p) => p.tab === tb.id && p.terminal).map((p) => ({ address: p.terminal, label: p.program?.name || p.title, status: p.status })),
-      ...live.filter((t) => isRoot(t) && whereOf(t)[0] === sp.name && whereOf(t)[1] === tb.name).map((t) => ({ address: t.address, label: t.name || t.agent, status: t.status }))] })).filter((x) => x.terms.length);
+      ...live.filter((t) => isRoot(t) && whereOf(t)[0] === sp.name && whereOf(t)[1] === tb.name && sameMachine(t, sp)).map((t) => ({ address: t.address, label: t.name || t.agent, status: t.status }))] })).filter((x) => x.terms.length);
     // ★105 (判断4): a space with nobody in it is still listed (an empty heading, so "＋" can put someone in); the floor still draws only rooms with a person (office.js)
-    rows.push({ kind: "space", key: `s-${sp.id}`, label: sp.name || sp.id, depth: 0, spaceId: sp.id, empty: !tabs.length });
+    rows.push({ kind: "space", key: `s-${sp.id}`, label: sp.name || sp.id, machine: sp.machine ?? null, depth: 0, spaceId: sp.id, empty: !tabs.length });
     if (!tabs.length) continue;
     for (const { tb, terms } of tabs) {
       rows.push({ kind: "tab", key: `b-${tb.id}`, label: tb.name || String(tb.index ?? ""), depth: 1 });
@@ -160,11 +160,11 @@ export function panelRows(spaceList = [], paneList = [], hcTerms = [], agentList
 export const isDraggable = (r) => !!r && r.kind === "term" && !r.tui && !(r.nest > 0);
 // ★95-8 the spaces a row may be dropped on (ids): every space but the one it is in (moveToSpacePlan decides; nothing is called here).
 // ★103-1: the drag moves by labels (moveByLabelPlan: park, then hc label — the way ★97 confirmed on the real App), not the old space.select + terminal.keep.
-export const dropTargets = (agent, spaceList = []) => new Set((spaceList ?? []).filter((s) => s?.id && moveByLabelPlan(agent, s.id, spaceList).ok).map((s) => s.id));
+export const dropTargets = (agent, spaceList = []) => new Set((spaceList ?? []).filter((s) => s?.id && sameMachine(agent, s) && moveByLabelPlan(agent, s.id, spaceList).ok).map((s) => s.id));
 // ★103-1 the plan for dropping on a heading: the real space (by labels), or フリー (by labels when the space exists, else it is made first).
 export const dragPlanFor = (agent, spaceId, free, spaceList = []) => {
   if (!free) return moveByLabelPlan(agent, spaceId, spaceList);
-  const fs = spaceList.find((s) => s.name === FREE_NAME && s.id);
+  const fs = spaceList.find((s) => s.name === FREE_NAME && s.id && sameMachine(s, agent));
   return fs ? moveByLabelPlan(agent, fs.id, spaceList) : moveToFreePlan(agent, spaceList);
 };
 // ★103-1 "＋" on a space heading: the choices (kind, then model) and the form that starts it there as a parent (no window, no first instruction).
@@ -323,13 +323,13 @@ export class PanelPart {
   newSpaceStart(cx) { this.panelMsg = null; this.spMenu = null; this.openNewRoom(); cx.notify(); }
   // ★106 the room the bottom button opens the window for: the chosen person's room, else the first heading with an id (or フリー).
   newAgentKey(shown = [], sp = [], list = []) {
-    const cur = (list ?? []).find((x) => x.id === this.selId && x.source !== "tui"), by = cur ? (sp ?? []).find((s) => s.name === cur.space)?.id : null;
+    const cur = (list ?? []).find((x) => x.id === this.selId && x.source !== "tui"), by = cur ? (sp ?? []).find((s) => s.name === cur.space && sameMachine(s, cur))?.id : null;
     const keys = (shown ?? []).filter((g) => g.head && !g.head.tui).map((g) => g.head.spaceId ?? (g.head.free ? "free" : null)).filter(Boolean);
     return (by && keys.includes(by)) ? by : (keys[0] ?? null);
   }
   newAgentOpen(shown, sp, list) {
     const key = this.newAgentKey(shown, sp, list), cur = (list ?? []).find((x) => x.id === this.selId && x.source !== "tui") ?? null;
-    const same = !!cur && !!key && (sp ?? []).find((s) => s.name === cur.space)?.id === key; // the person's folder goes along only when this is their room
+    const same = !!cur && !!key && (sp ?? []).find((s) => s.name === cur.space && sameMachine(s, cur))?.id === key; // the person's folder goes along only when this is their room
     this.newAgentFor(key, same ? cur : null);
   }
   // ★107 a heading's "⋯" menu: its folder (shown), the rename, and closing the space (asked first: room.js askCloseRoom). `g`: { head, terms }.
@@ -408,7 +408,8 @@ export class PanelPart {
         .child(okey ? iconBtn(`sp-fold-${okey}`, spFolded(okey) ? "right" : "down", (cx2) => { const f = (this.spFolded ??= new Set()); if (f.has(okey)) f.delete(okey); else f.add(okey); cx2.notify(); }, { size: UI.hit, isize: 14 }) : div().flex_none().w(UI.hit).h(BTN))
         .child(icon("folder", 20, "#e0a90f"))
         .child(sel ? inlineRename(`sprn-${id}`, this.spRename.state, (cx2) => this.doSpaceRename(id, cx2), (cx2) => { this.spRename = null; cx2.notify(); }, TXT.body)
-          : h_flex().flex_1().min_w(0).gap(8).items_center().child(div().min_w(0).truncate().text_size(TXT.body).font_weight(700).text_color(P.ink).child(headText(W, h.label, count, { more: !sel && !!id && (show || menuOn || !!h.empty), plus: !sel && plusOk }))) // 25th L4: the end is tidy ("…" never after "_")
+          : h_flex().flex_1().min_w(0).gap(6).items_center().child(div().min_w(0).truncate().text_size(TXT.body).font_weight(700).text_color(P.ink).child(headText(W, h.label, count, { more: !sel && !!id && (show || menuOn || !!h.empty), plus: !sel && plusOk }))) // 25th L4: the end is tidy ("…" never after "_")
+            .when(!!h.machine, (e) => e.child(div().flex_none().max_w(72).truncate().px(5).py(1).rounded(5).bg(paint("#eef2f6")).text_size(10).text_color(P.muted).child(h.machine)))
             .child(div().flex_none().min_w(24).h(22).px(7).flex().items_center().justify_center().rounded(11).bg(paint("#e8eaee")).text_size(TXT.small).font_weight(700).text_color(P.ink).child(String(count))))
         // ★107 "⋯" (the menu: folder / 名前を変える / 閉じる): on hover, while open, and always on an empty space (so it can be closed)
         .when(!sel && !!id && (show || menuOn || !!h.empty), (e) => e.child(iconBtn(`sp-more-${id}`, "more", (cx2) => { this.spMenu = menuOn ? null : id; cx2.notify(); }, { size: BTN, isize: ICO, color: P.ink, frame: true, active: menuOn, tip: "Menu" })))

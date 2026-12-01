@@ -25,3 +25,16 @@ assert me in t and t[me][0] == os.getppid(), t.get(me)
 assert col.posix_memory_reader()(me) > 1_000_000
 print('ok', len(t), 'procs; me =', t[me], 'rss', col.posix_memory_reader()(me))
 print('claude pids', [(p, v) for p, v in t.items() if v[1].startswith('claude') and 'desktop' not in v[1]][:5], 'app', col.app_pid(t))
+
+# Multi-machine: core_agent & island_of
+class _FakeTx:
+    def model(self, *_): return None
+a_local = col.core_agent({'address': 't1', 'where': 'my-app / 1', 'agent': 'claude', 'status': 'working'}, {}, {}, {}, _FakeTx())
+a_remote = col.core_agent({'address': 'gpu-1/t1', 'where': 'my-app / 1', 'agent': 'claude', 'status': 'working'}, {}, {}, {}, _FakeTx())
+assert a_local['machine'] is None
+assert a_remote['machine'] == 'gpu-1'
+assert col.island_of(a_local) == ('app:my-app', 'my-app')
+assert col.island_of(a_remote) == ('app:gpu-1:my-app', 'my-app')
+assert col.island_of({'source': 'app', 'space': 'Free', 'machine': None}) == ('free:Free desk', 'Free desk')
+assert col.island_of({'source': 'app', 'space': 'Free', 'machine': 'gpu-1'}) == ('free:gpu-1:Free desk', 'Free desk (gpu-1)')
+print('collector multi-machine ok')

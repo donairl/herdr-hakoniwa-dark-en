@@ -3,11 +3,11 @@
 // "止める" (hc interrupt) is asked first too. Nothing is called before the person's button; the logic is in actions.js (tested with fakes).
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { appHome, closeOverlay, hc, openOverlay, pickFolder, props, readTextFile, run, setShared, shared, spaces } from "herdr";
+import { appHome, closeOverlay, hc, machines, openOverlay, pickFolder, props, readTextFile, run, setShared, shared, spaces } from "herdr";
 import { P, STATE, RIGHT_POP_GAP, chipLeft } from "./common.js";
 import { inboxList, inboxHeight, inboxExtraH, INBOX_SLACK } from "./approve.js";
 import { icon } from "./icons.js";
-import { closeRoom, closeRoomQuestion, findAgent, folderLabel, newRoom, newRoomHeight, normFolder, parseCommand, recentFolders, roomOps, runAgentOps, runMovePlan, spaceForIsland, stopAgent, stopQuestion } from "./actions.js";
+import { closeRoom, closeRoomQuestion, findAgent, folderLabel, hasRemoteMachines, newRoom, newRoomHeight, normFolder, parseCommand, recentFolders, roomOps, runAgentOps, runMovePlan, selectableMachines, spaceForIsland, stopAgent, stopQuestion } from "./actions.js";
 import { paint } from "./palette.js"; // light -> dark UI colours (follows the appearance)
 
 export const OP_ERROR_MS = 8000; // ★104 U12
@@ -169,36 +169,46 @@ export class RoomPart {
   }
   // ★107 the window that makes a space (name + folder). `folder`: the folder filled in when it opens (optional).
   // 18th F6: the recent folders are read first (view.json + the spaces' own, no test folders) so the window is as tall as its content and does not read them again.
-  openNewRoom(folder = "") {
+  openNewRoom(folder = "", machine = undefined) {
     const open = (view) => {
-      let sl = []; try { sl = spaces().map((s) => ({ id: s.id, name: s.name, folder: s.folder })); } catch {}
-      const recent = recentFolders(view, sl);
-      openOverlay({ mod: "hakoniwa", kind: "dialog", modal: true, width: 480, height: newRoomHeight(recent), props: { role: "room-new", folder: String(folder ?? ""), recent, spaces: sl } });
+      let sl = [], ml = [];
+      try { sl = spaces().map((s) => ({ id: s.id, name: s.name, folder: s.folder, machine: s.machine ?? null, active: s.active })); } catch {}
+      try { ml = machines(); } catch {}
+      const machList = selectableMachines(ml), showMach = hasRemoteMachines(ml);
+      const activeM = sl.find((s) => s.active)?.machine ?? null;
+      const defM = machine !== undefined ? machine : (machList.some((m) => m.name === activeM && m.ready) ? activeM : null);
+      const recent = recentFolders(view, sl, 8, defM);
+      openOverlay({ mod: "hakoniwa", kind: "dialog", modal: true, width: 480, height: newRoomHeight(recent, showMach),
+        props: { role: "room-new", folder: String(folder ?? ""), recent, spaces: sl, view, machines: machList, showMachines: showMach, machine: defM } });
     };
     readTextFile(`${appHome()}/view.json`).then((t) => { let v = null; try { v = JSON.parse(String(t ?? "")); } catch {} open(v); }, () => open(null));
   }
 
   initRoomNew(cx) {
     const p = props() ?? {};
-    this.roomForm = { error: null, busy: false, recent: Array.isArray(p.recent) ? p.recent : [], spaces: Array.isArray(p.spaces) ? p.spaces : [] };
+    let ml = []; try { ml = machines(); } catch {}
+    const machList = Array.isArray(p.machines) ? p.machines : selectableMachines(ml);
+    const showMachines = p.showMachines ?? hasRemoteMachines(ml);
+    this.roomForm = { error: null, busy: false, recent: Array.isArray(p.recent) ? p.recent : [], spaces: Array.isArray(p.spaces) ? p.spaces : [],
+      view: p.view ?? null, machines: machList, showMachines, machine: p.machine ?? null };
     if (Array.isArray(p.recent)) { this.rName = InputState.new({ placeholder: "Room (space) name (project name)" }); this.rFolder = InputState.new({ placeholder: "Folder (empty = home)", value: p.folder ?? "" }); return; } // 18th F6: already read when the window was opened
     this.rName = InputState.new({ placeholder: "Room (space) name (project name)" });
     this.rFolder = InputState.new({ placeholder: "Folder (empty = home)", value: p.folder ?? "" });
     // the folders to pick from: read once, here (never in a render): the spaces' own, then view.json's recent
     cx?.spawn?.(async (cx2) => {
       let view = null, sl = []; try { view = JSON.parse(String(await readTextFile(`${appHome()}/view.json`) ?? "")); } catch {}
-      try { sl = spaces().map((s) => ({ id: s.id, name: s.name, folder: s.folder })); } catch {}
-      this.roomForm.recent = recentFolders(view, sl); this.roomForm.spaces = sl; cx2.notify();
+      try { sl = spaces().map((s) => ({ id: s.id, name: s.name, folder: s.folder, machine: s.machine ?? null })); } catch {}
+      this.roomForm.view = view; this.roomForm.recent = recentFolders(view, sl, 8, this.roomForm.machine); this.roomForm.spaces = sl; cx2.notify();
     });
   }
 
   roomNewView() {
-    const p = props() ?? {}, f = this.roomForm ?? (this.roomForm = { error: null, busy: false });
+    const p = props() ?? {}, f = this.roomForm ?? (this.roomForm = { error: null, busy: false, machine: null, machines: [], showMachines: false });
     const label = (t) => div().text_size(11).font_weight(700).text_color(P.muted).child(t);
     const submit = (_e, cx) => {
       if (f.busy) return;
-      const form = { name: this.rName?.value(), folder: this.rFolder?.value() };
-      let sl = []; try { sl = spaces().map((s) => ({ id: s.id, name: s.name })); } catch {} // read again now: a room made meanwhile counts
+      const form = { name: this.rName?.value(), folder: this.rFolder?.value(), machine: f.machine ?? null };
+      let sl = []; try { sl = spaces().map((s) => ({ id: s.id, name: s.name, machine: s.machine ?? null })); } catch {} // read again now: a room made meanwhile counts
       f.busy = true; f.error = null; cx.notify();
       cx.spawn(async (cx) => {
         const r = await newRoom(run, form, sl);
@@ -208,17 +218,32 @@ export class RoomPart {
       });
     };
     const setFolder = (v, cx) => { this.rFolder?.set_value?.(v); f.error = null; cx.notify(); };
+    const setMachine = (m, cx) => { f.machine = m; f.error = null; f.recent = recentFolders(f.view, f.spaces, 8, m); cx.notify(); };
     // 8th Y6: gpui-base's Input is unstyled (no frame), so each one sits in a framed box
     const framed = (input) => div().w_full().h(40).px(10).flex().items_center().rounded(8).border(1.5).border_color(paint("#b9b4a6")).bg(paint("#ffffff")).child(input);
     const chip = (id, text, fn) => div().id(id).flex_none().max_w(200).truncate().px(10).py(4).rounded(8).border(1).border_color(P.line).bg(P.white).text_size(12).text_color(P.ink)
       .cursor_pointer().hover((s) => s.bg(paint("#f3efe4"))).on_click((_e, cx) => fn(cx)).child(text);
+    const isRemote = f.machine != null;
+    const machChip = (m, i) => {
+      const on = (f.machine ?? null) === (m.name ?? null);
+      const txt = m.ready ? m.label : `${m.label} (${m.layout})`;
+      const el = div().id(`room-new-m-${i}`).flex_none().px(10).py(5).rounded(8).border(1)
+        .border_color(on ? P.blue : P.line).bg(on ? paint("#e8f0fe") : !m.ready ? paint("#f5f3ed") : P.white)
+        .text_size(12).font_weight(on ? 700 : 400).text_color(on ? P.blue : m.ready ? P.ink : P.muted).child(txt);
+      return m.ready ? el.cursor_pointer().hover((s) => s.bg(paint("#f3efe4"))).on_click((_e, cx) => setMachine(m.name ?? null, cx)) : el;
+    };
     return v_flex().id("room-new-root").size_full().p(18).gap(12).bg(P.paper).overflow_hidden()
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(p.overlay); cx.stop_propagation(); } else if (e.key === "enter") { submit(e, cx); cx.stop_propagation(); } })
       .child(div().flex_none().text_size(15).font_weight(700).text_color(P.ink).child("New space (project)"))
       .child(div().id("room-new-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().gap(12)
+        .when(!!f.showMachines, (el) => el.child(v_flex().gap(5).child(label("Machine"))
+          .child(h_flex().gap(6).flex_wrap().children((f.machines ?? []).map(machChip)))))
         .child(v_flex().gap(5).child(label("Name")).when(!!this.rName, (el) => el.child(framed(Input.new(this.rName)))))
         .child(v_flex().gap(5).child(label("Folder (where this room's terminals start)")).when(!!this.rFolder, (el) => el.child(framed(Input.new(this.rFolder))))
-          .child(h_flex().gap(6).child(chip("room-new-pick", "Choose…", (cx) => cx.spawn(async (cx2) => { let d = null; try { d = await pickFolder({ prompt: "Choose" }); } catch {} if (d) setFolder(normFolder(d), cx2); }))))
+          .child(h_flex().gap(6).items_center()
+            .child(isRemote
+              ? div().id("room-new-pick").flex_none().px(10).py(4).rounded(8).border(1).border_color(P.line).bg(paint("#f5f3ed")).text_size(12).text_color(P.muted).tooltip("Folder picker is only available on Local").child("Choose… (Local only)")
+              : chip("room-new-pick", "Choose…", (cx) => cx.spawn(async (cx2) => { let d = null; try { d = await pickFolder({ prompt: "Choose" }); } catch {} if (d) setFolder(normFolder(d), cx2); }))))
           .when((f.recent ?? []).length > 0, (el) => el.child(div().id("room-new-recent-head").text_size(11).text_color(P.muted).child("Recent folders"))
             .child(h_flex().gap(6).flex_wrap().children((f.recent ?? []).map((d, i) => chip(`room-new-recent-${i}`, folderLabel(d) || d, (cx) => setFolder(d, cx)))))))))
       .child(h_flex().flex_none().gap(10).items_center()

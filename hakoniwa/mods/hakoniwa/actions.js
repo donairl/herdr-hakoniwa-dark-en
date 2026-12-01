@@ -86,9 +86,36 @@ export const SHELL_KIND = { key: "shell", label: "Terminal (shell)", argv: [] };
 const TASK_ARGS = { claude: (t) => [t], codex: (t) => [t], cursor: (t) => [t], opencode: (t) => ["--prompt", t] };
 export const HC_NAME = /^[a-z0-9_-]{1,32}$/;
 
+/** Extracts the machine name (null = local) from a space, agent, or machine-prefixed id/address. */
+export function machineOf(x) {
+  if (!x) return null;
+  if (typeof x === "object" && x.machine !== undefined) return x.machine || null;
+  const raw = typeof x === "string" ? x : String(x.address ?? x.id ?? "");
+  const clean = raw.replace(/^(app|tui|t3):/, "");
+  const i = clean.indexOf("/");
+  return i > 0 ? clean.slice(0, i) : null;
+}
+
+/** True when two spaces/agents live on the same machine. */
+export const sameMachine = (a, b) => (machineOf(a) ?? null) === (machineOf(b) ?? null);
+
+/** True when herdr.machines() includes at least one remote machine. */
+export const hasRemoteMachines = (list) => Array.isArray(list) && list.some((m) => m?.name != null);
+
+/** Normalizes herdr.machines() into selectable entries (Local first, with ready flag). */
+export function selectableMachines(list = []) {
+  const arr = Array.isArray(list) ? list : [];
+  return arr.map((m) => ({
+    name: m?.name ?? null,
+    label: m?.name == null ? "Local" : String(m.name),
+    layout: m?.layout ?? "ready",
+    ready: m?.name == null || m?.layout === "ready",
+  }));
+}
+
 // The form's default space: the chosen person's space (one space per project), else the first one there is, else a new one.
 export function defaultSpace(spaceList, selected) {
-  const mine = selected?.space && spaceList.find((s) => s.name === selected.space);
+  const mine = selected?.space && spaceList.find((s) => s.name === selected.space && sameMachine(s, selected));
   return mine?.id ?? spaceList[0]?.id ?? NEW_SPACE;
 }
 
@@ -111,16 +138,19 @@ export function launchPlan(form, spaceList = []) {
   }
   // ★85 e2e: the App hands `task` to the program as a positional argument; opencode reads that as a folder and fails to start, so opencode takes it as --prompt in argv.
   const taskInArgv = task && kind.key === "opencode";
+  const targetMachine = form?.machine || null;
   const common = { ...(folder ? { folder } : {}), ...(kind.argv.length ? { argv: [...ka.argv, ...(taskInArgv ? TASK_ARGS.opencode(task) : [])] } : {}), ...(task && kind.argv.length && !taskInArgv ? { task } : {}) }; // argv is an array (a string does not start); a shell has none
-  if (form.space === FREE_SPACE) { // ★95: the real space "フリー": a tab in it when it is there, else the space is made (with this agent in it)
-    const fs = spaceList.find((s) => s.name === FREE_NAME);
-    return { ok: true, writes: ka.writes, calls: [fs ? { cmd: "tab.new", args: { space: fs.id, ...(label ? { name: label } : {}), ...common } } : { cmd: "space.new", args: { name: FREE_NAME, ...(label ? { tab: label } : {}), ...common } }] };
+  const spById = form.space && form.space !== FREE_SPACE && form.space !== NEW_SPACE ? spaceList.find((s) => s.id === form.space) : null;
+  const isFree = form.space === FREE_SPACE || (spById?.name === FREE_NAME && form.machine !== undefined && !sameMachine(spById, { machine: targetMachine }));
+  if (isFree) { // ★95: the real space "フリー": a tab in it when it is there, else the space is made (with this agent in it)
+    const fs = spaceList.find((s) => s.name === FREE_NAME && sameMachine(s, { machine: targetMachine }));
+    return { ok: true, writes: ka.writes, calls: [fs ? { cmd: "tab.new", args: { space: fs.id, ...(label ? { name: label } : {}), ...common } } : { cmd: "space.new", args: { name: FREE_NAME, ...(targetMachine ? { machine: targetMachine } : {}), ...(label ? { tab: label } : {}), ...common } }] };
   }
   if (form.space === NEW_SPACE || !form.space) {
     const name = String(form.newName ?? "").trim(); // ★85-2: empty = the App names it after where its first terminal is; the office renames it after the first agent's title
-    return { ok: true, writes: ka.writes, calls: [{ cmd: "space.new", args: { ...(name ? { name } : {}), ...(label ? { tab: label } : {}), ...common } }] }; // space.new takes the agent (argv) and its first message (task) itself: one call, no id to wait for
+    return { ok: true, writes: ka.writes, calls: [{ cmd: "space.new", args: { ...(name ? { name } : {}), ...(targetMachine ? { machine: targetMachine } : {}), ...(label ? { tab: label } : {}), ...common } }] }; // space.new takes the agent (argv) and its first message (task) itself: one call, no id to wait for
   }
-  const sp = spaceList.find((s) => s.id === form.space);
+  const sp = spById;
   if (!sp) return { ok: false, error: "The chosen space cannot be found", calls: [] };
   return { ok: true, writes: ka.writes, calls: [{ cmd: "tab.new", args: { space: sp.id, ...(label ? { name: label } : {}), ...common } }] };
 }
@@ -181,7 +211,7 @@ export function agentOps(a, tabId = null, live = true) {
 // The App tab id for an agent: the collected space/tab names matched against spaces().
 export function tabIdFor(a, spaceList = []) {
   if (!a?.space || !a?.tab) return null;
-  const sp = spaceList.find((s) => s.name === a.space);
+  const sp = spaceList.find((s) => s.name === a.space && sameMachine(s, a));
   const tb = sp?.tabs?.find((t) => t.id === a.tab || t.name === a.tab);
   return tb?.id ?? null;
 }
@@ -213,9 +243,9 @@ export async function stopAgent(exec, a, answer, hc = "hc") {
 
 // ---- ★61-1 rooms (= Herdr App spaces). A plate's island is found in spaces() by its people's space name (App people only).
 export function spaceForIsland(members = [], spaceList = [], isl = null) {
-  const names = [...new Set(members.filter((a) => a?.source === "app" && a.space).map((a) => a.space))];
-  for (const n of names) { const sp = spaceList.find((s) => s.name === n); if (sp) return sp; }
-  if (isl?.source === "app" && isl.title) return spaceList.find((s) => s.name === isl.title) ?? null; // an empty room (nobody in it): by its title
+  const appMembers = members.filter((a) => a?.source === "app" && a.space);
+  for (const a of appMembers) { const sp = spaceList.find((s) => s.name === a.space && sameMachine(s, a)); if (sp) return sp; }
+  if (isl?.source === "app" && isl.title) return spaceList.find((s) => s.name === isl.title && sameMachine(s, isl)) ?? null; // an empty room (nobody in it): by its title
   return null;
 }
 
@@ -229,7 +259,7 @@ export function roomsToRelease(seen, spaceList = [], list = [], paneList = [], n
   for (const s of spaceList) {
     if (!s?.id || !s?.name) continue; ids.add(s.id);
     const tabs = new Set((s.tabs ?? []).map((t) => t.id));
-    const hasAgent = list.some((a) => a?.source === "app" && (a.space === s.name || a.island_title === s.name));
+    const hasAgent = list.some((a) => a?.source === "app" && sameMachine(a, s) && (a.space === s.name || a.island_title === s.name));
     const hasTerm = paneList.some((p) => p?.terminal && tabs.has(p.tab));
     const e = seen.get(s.id) ?? { had: false, emptyAt: null };
     if (hasAgent) { e.had = true; e.emptyAt = null; }
@@ -263,7 +293,7 @@ export function roomRenames(auto, spaceList = [], list = [], now = Date.now()) {
   for (const [id, e] of [...auto]) {
     const s = spaceList.find((x) => x.id === id);
     if (!s || now - e.at > 900000) { auto.delete(id); continue; }
-    const a = list.find((x) => x?.source === "app" && x.space === s.name && !isGenericTitle(x.title, x.program));
+    const a = list.find((x) => x?.source === "app" && x.space === s.name && sameMachine(x, s) && !isGenericTitle(x.title, x.program));
     const t = a ? String(a.title).trim().slice(0, 40) : "";
     if (e.byCommand && !isDefaultRoomName(s.name)) { auto.delete(id); continue; } // the person (or the program) already named it
     if (t && t !== s.name) { out.push({ id, name: t }); auto.delete(id); }
@@ -302,17 +332,20 @@ export async function closeRoom(run, space, answer) {
 // ★107 `spaceList` (optional): a name a space already has is refused (the office names rooms by their name).
 export function newRoomPlan(form, spaceList = null) {
   const name = String(form?.name ?? "").trim(), folder = String(form?.folder ?? "").trim();
+  const machine = form?.machine || null;
   if (!name) return { ok: false, error: "Enter a name for the room (space)", calls: [] };
-  if (Array.isArray(spaceList) && spaceList.some((s) => String(s?.name ?? "").trim() === name)) return { ok: false, error: "A room with this name already exists. Choose another name", calls: [] };
-  return { ok: true, calls: [{ cmd: "space.new", args: { name, ...(folder ? { folder } : {}) } }] };
+  if (Array.isArray(spaceList) && spaceList.some((s) => String(s?.name ?? "").trim() === name && sameMachine(s, { machine }))) return { ok: false, error: "A room with this name already exists. Choose another name", calls: [] };
+  return { ok: true, calls: [{ cmd: "space.new", args: { name, ...(folder ? { folder } : {}), ...(machine ? { machine } : {}) } }] };
 }
 // ★107 the folders offered when a space is made: the spaces' own folders first, then view.json's `recent` ({ name, folder }); one slash style, no repeats, `max` of them.
 export const normFolder = (f) => { const s = String(f ?? "").trim(); if (!s) return ""; const unc = /^[\\/]{2}[^\\/]/.test(s); let t = s.replace(/[\\/]+/g, "/").replace(/(.)\/$/, "$1"); if (/^[A-Za-z]:$/.test(t)) t += "/"; return unc ? `/${t}` : t; }; // a drive root keeps its slash ("C:" alone is that drive's current folder)
 // 18th F6: a test's one-off folder (under a Temp folder, or named office-e2e…) is not a place to start a room from.
 export const isTempFolder = (f) => { const t = normFolder(f).toLowerCase(); return /(^|\/)temp(\/|$)/.test(t) || /(^|\/)office-e2e[^/]*$/.test(t); };
-export function recentFolders(view, spaceList = [], max = 8) {
+export function recentFolders(view, spaceList = [], max = 8, machine = undefined) {
   const seen = new Set(), out = [];
-  for (const raw of [...(spaceList ?? []).map((s) => s?.folder), ...(Array.isArray(view?.recent) ? view.recent.map((r) => r?.folder) : [])]) {
+  const sl = machine === undefined ? (spaceList ?? []) : (spaceList ?? []).filter((s) => sameMachine(s, { machine: machine ?? null }));
+  const vr = machine === undefined || machine == null ? (Array.isArray(view?.recent) ? view.recent.map((r) => r?.folder) : []) : [];
+  for (const raw of [...sl.map((s) => s?.folder), ...vr]) {
     const f = normFolder(raw), k = f.toLowerCase();
     if (!f || seen.has(k) || isTempFolder(f)) continue; seen.add(k); out.push(f); if (out.length >= max) break;
   }
@@ -320,16 +353,16 @@ export function recentFolders(view, spaceList = [], max = 8) {
 }
 // 18th F6: the make-a-space window is as tall as its content (no empty band under the chips). Chip widths are estimated (12px text: 7 per ascii, 13 per wide char, +22 for the padding/border, max 200);
 // the row heights are the parts' sizes (chip 29, input 40, label 19, heading 18). Estimated, not measured.
-export function newRoomHeight(recent = []) {
+export function newRoomHeight(recent = [], hasMachines = false) {
   const W = 480 - 36, GAP = 6, CH = 29, list = Array.isArray(recent) ? recent : [];
   const cw = (t) => Math.min(200, 22 + [...String(t)].reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 13 : 7), 0));
   let rows = 1, used = 0; // the 選ぶ… chip has the first row to itself
   for (const d of list) { const w = cw(folderLabel(d) || d); if (used && used + GAP + w > W) { rows++; used = w; } else used += (used ? GAP : 0) + w; }
   const chips = list.length ? CH + 5 + 18 + 5 + (rows * CH + (rows - 1) * GAP) : CH; // 選ぶ… / heading / recent chips
-  const folder = 19 + 5 + 40 + 5 + chips, name = 19 + 5 + 40;
+  const folder = 19 + 5 + 40 + 5 + chips, name = 19 + 5 + 40, mach = hasMachines ? 19 + 5 + 32 + 12 : 0;
   // 19th G2: measured (14th picture) — with one recent chip the window was 388 and 49px was empty between the chip and the buttons: 40 of it was the always-reserved error row (12 + 16 + 12).
   // The error text now sits left of the buttons (room.js), so the rows are: padding 36, title 24, gap 12, name, gap 12, folder, gap 12, buttons 40, slack 6.
-  return Math.max(280, Math.min(520, 36 + 24 + 12 + name + 12 + folder + 12 + 40 + 6));
+  return Math.max(280, Math.min(580, 36 + 24 + 12 + mach + name + 12 + folder + 12 + 40 + 6));
 }
 // ★107 the last part of a folder, for a small chip ("C:/work/my-app" -> "my-app"; a drive root stays whole).
 export const folderLabel = (f) => { const p = normFolder(f).split("/").filter(Boolean); return p.length > 1 ? p[p.length - 1] : (p[0] ?? ""); };
@@ -377,7 +410,7 @@ const inSpace = (a, spaceList) => !!(a?.space && spaceList.some((s) => s.name ==
 
 export function moveToSpacePlan(a, target, spaceList = []) {
   if (a?.source !== "app" || !a.address) return { ok: false, error: "Only App terminals can be moved", calls: [] };
-  const sp = spaceList.find((s) => s.id === target || s.name === target);
+  const sp = spaceList.find((s) => (s.id === target || s.name === target) && sameMachine(s, a));
   if (!sp) return { ok: false, error: "The destination space cannot be found", calls: [] };
   if (a.space === sp.name) return { ok: false, error: "Already in that room", calls: [] };
   const shown = spaceList.find((s) => s.active)?.id ?? null, calls = [];
@@ -410,11 +443,11 @@ export const agentMembers = (a, list = []) => teamMembers(a, list).filter((m) =>
 // ★95 "フリーへ" = to the real space "フリー" (moveToSpacePlan); when it is missing, make it first (`saveId`: runMovePlan keeps the new space's id for "$free").
 export function moveToFreePlan(a, spaceList = []) {
   if (a?.source !== "app" || !a.address) return { ok: false, error: "Only App terminals can be moved", calls: [] };
-  const fs = spaceList.find((s) => s.name === FREE_NAME);
+  const fs = spaceList.find((s) => s.name === FREE_NAME && sameMachine(s, a));
   if (fs) return moveToSpacePlan(a, fs.id, spaceList);
-  const shown = spaceList.find((s) => s.active)?.id ?? null, calls = [];
+  const shown = spaceList.find((s) => s.active)?.id ?? null, calls = [], m = machineOf(a);
   if (a.pane) calls.push({ cmd: "terminal.park", args: { terminal: a.address } });
-  calls.push({ cmd: "space.new", args: { name: FREE_NAME }, saveId: "free" }, { cmd: "space.select", args: { id: "$free" } }, { cmd: "terminal.keep", args: { terminal: a.address, place: "tab" } });
+  calls.push({ cmd: "space.new", args: { name: FREE_NAME, ...(m ? { machine: m } : {}) }, saveId: "free" }, { cmd: "space.select", args: { id: "$free" } }, { cmd: "terminal.keep", args: { terminal: a.address, place: "tab" } });
   if (shown) calls.push({ cmd: "space.select", args: { id: shown }, soft: true });
   return { ok: true, calls };
 }
@@ -427,7 +460,7 @@ export function moveToFreePlan(a, spaceList = []) {
 // `where` label: the App writes the new one when it places the terminal. The target tab is the space's first tab (spaces() has the ids).
 export function moveByLabelPlan(a, target, spaceList = []) {
   if (a?.source !== "app" || !a.address) return { ok: false, error: "Only App terminals can be moved", calls: [] };
-  const sp = spaceList.find((s) => s.id === target || s.name === target);
+  const sp = spaceList.find((s) => (s.id === target || s.name === target) && sameMachine(s, a));
   if (!sp?.id) return { ok: false, error: "The destination space cannot be found", calls: [] };
   if (a.space === sp.name) return { ok: false, error: "Already in that room", calls: [] };
   const tabs = (sp.tabs ?? []).filter((t) => t?.id), tab = (tabs.find((t) => !t.settled) ?? tabs[0])?.id ?? null;
@@ -445,12 +478,12 @@ export function moveByLabelPlan(a, target, spaceList = []) {
 const isFreeName = (s) => { const x = String(s ?? ""); return !x || x === FREE_NAME; };
 export function teamSpaceState(a, list = [], spaceList = []) {
   if (a?.source !== "app" || !a.address || isWorker(a, list)) return null;
-  const ms = agentMembers(a, list); // ★97 agent terminals only (a helper such as `node` is not a worker)
+  const ms = agentMembers(a, list).filter((m) => sameMachine(m, a)); // ★97 agent terminals only (a helper such as `node` is not a worker)
   if (!ms.length) return null;
   const lead = isFreeName(a.space) ? FREE_NAME : String(a.space ?? ""), names = [...new Set(ms.map((m) => (isFreeName(m.space) ? FREE_NAME : String(m.space ?? ""))))];
   if (names.length === 1 && names[0] === lead) return null; // all in the leader's room
   if (lead === FREE_NAME && names.length === 1) {
-    const sp = spaceList.find((s) => s.name === names[0] && s.id);
+    const sp = spaceList.find((s) => s.name === names[0] && s.id && sameMachine(s, a));
     if (sp) return { state: "auto", target: sp };
   }
   return { state: "manual" };
@@ -463,7 +496,7 @@ export function teamFixPlan(a, list = [], spaceList = []) {
   const st = teamSpaceState(a, list, spaceList);
   if (!st) return { ok: false, error: "The team is already together", calls: [] };
   if (st.state === "auto") return moveByLabelPlan(a, st.target.id, spaceList);
-  const lead = isFreeName(a?.space) ? FREE_NAME : String(a?.space ?? ""), sp = spaceList.find((s) => s.name === lead && s.id);
+  const lead = isFreeName(a?.space) ? FREE_NAME : String(a?.space ?? ""), sp = spaceList.find((s) => s.name === lead && s.id && sameMachine(s, a));
   if (!sp) return { ok: false, error: "The leader's room cannot be found", calls: [] };
   const ms = agentMembers(a, list).filter((m) => (isFreeName(m.space) ? FREE_NAME : String(m.space ?? "")) !== lead)
     .sort((x, y) => (x.pane ? 1 : 0) - (y.pane ? 1 : 0));
@@ -501,14 +534,18 @@ export function freeSweepPlan(list = [], spaceList = [], skip = new Set(), opts 
     && !(born.has(a.address) && now - born.get(a.address) < SWEEP_GRACE_MS));
   const ents = cands.map((a) => ({ a, dest: sweepDest(a, list) })).filter((e) => e.dest);
   if (!ents.length) return { state: "none", ok: false, calls: [], targets: [] };
-  const fs = spaceList.find((s) => s.name === FREE_NAME && s.id);
-  if (!fs && ents.some((e) => e.dest === FREE_NAME)) {
-    const shown = spaceList.find((s) => s.active)?.id ?? null, targets = ents.filter((e) => e.dest === FREE_NAME).map((e) => e.a);
-    return { state: "make", ok: true, targets, calls: [{ cmd: "space.new", args: { name: FREE_NAME } }, ...(shown ? [{ cmd: "space.select", args: { id: shown }, soft: true }] : [])] };
+  const freeTargets = ents.filter((e) => e.dest === FREE_NAME);
+  for (const e of freeTargets) {
+    const m = machineOf(e.a);
+    if (!spaceList.some((s) => s.name === FREE_NAME && s.id && sameMachine(s, { machine: m }))) {
+      const shown = spaceList.find((s) => s.active)?.id ?? null;
+      const targets = freeTargets.filter((x) => sameMachine(x.a, { machine: m })).map((x) => x.a);
+      return { state: "make", ok: true, targets, calls: [{ cmd: "space.new", args: { name: FREE_NAME, ...(m ? { machine: m } : {}) } }, ...(shown ? [{ cmd: "space.select", args: { id: shown }, soft: true }] : [])] };
+    }
   }
   const calls = [], targets = [];
   for (const e of ents.sort((x, y) => (x.a.pane ? 1 : 0) - (y.a.pane ? 1 : 0))) {
-    const sp = spaceList.find((s) => s.name === e.dest && s.id); if (!sp) continue;
+    const sp = spaceList.find((s) => s.name === e.dest && s.id && sameMachine(s, e.a)); if (!sp) continue;
     const p = moveByLabelPlan(e.a, sp.id, spaceList); if (p.ok) { calls.push(...p.calls); targets.push(e.a); }
   }
   return calls.length ? { state: "move", ok: true, targets, calls } : { state: "none", ok: false, calls: [], targets: [] };

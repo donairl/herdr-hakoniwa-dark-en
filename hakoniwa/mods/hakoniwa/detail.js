@@ -6,7 +6,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { closeOverlay, hc, openOverlay, props, setShared, settings, shared, spaces } from "herdr";
 import { P, dot, ago, STATE, platform, platformIcon, stateOf, fmtMem, blockedText } from "./common.js";
 import { commanderInfo, unwrapHcScreen } from "./life.js";
-import { isWorker, teamFixPlan, teamSpaceState } from "./actions.js";
+import { isWorker, machineOf, teamFixPlan, teamSpaceState } from "./actions.js";
 import { iconBtn, tabs, menuList, inlineRename, renameState } from "./ui.js";
 import { fitChips, headBodyH, foldScreenHead, RIGHT_HEAD, UI, NAME_EM, clipName } from "./ui-rules.js";
 import { tidyCut } from "./ui-rules.js";
@@ -81,7 +81,8 @@ export class DetailPart {
     let sl = []; try { sl = spaces(); } catch {}
     const canRename = real, mergeItem = items.find((x) => x.id === "merge"); // ★96-2: any App person (the leader, a worker, a lone one: as the left list)
     const project = a.cwd ? String(a.cwd).split(/[\\/]/).filter(Boolean).pop() : null;
-    const info = [a.source === "app" ? "Herdr App" : (platform(a).name), project, a.mem_bytes != null ? fmtMem(a.mem_bytes) : null].filter(Boolean).join(" · ");
+    const mach = a.machine ?? machineOf(a);
+    const info = [a.source === "app" ? "Herdr App" : (platform(a).name), mach, project, a.mem_bytes != null ? fmtMem(a.mem_bytes) : null].filter(Boolean).join(" · ");
     // ★104 U1: only a pill that can be pressed (the parent) has a frame (and the hand cursor, below); the others are plain text (same width: the plan counts the padding).
     const pill = (...k) => h_flex().min_w(0).overflow_hidden().whitespace_nowrap().gap(6).px(10).py(4).items_center().rounded(8).text_size(14).text_color(P.ink).children(k);
     const pressPill = (...k) => pill(...k).border(1).border_color(P.line).bg(paint("#f0ede4")).hover((s) => s.bg(paint("#e8e3d6")));
